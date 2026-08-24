@@ -183,7 +183,9 @@ def main(config: L1BConfig):
                     ss.to_netcdf(outfn, encoding=encoding)
                 except Exception as e:
                     outfn.unlink(missing_ok=True) #delete file if it was created but an error occurred during saving to avoid leaving corrupted files
-                ss.to_netcdf(outfn, encoding=encoding)
+                for var in ss.variables:
+                    ss[var].encoding.clear()
+                ss.to_netcdf(outfn, encoding=encoding, engine='h5netcdf') #save with h5netcdf engine to ensure compression works
                 # print('\tDone.', flush=True)
 
 #%%

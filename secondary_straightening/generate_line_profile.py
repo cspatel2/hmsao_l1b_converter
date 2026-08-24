@@ -12,7 +12,7 @@ from typing import Dict, Tuple
 import matplotlib.pyplot as plt
 from typing import Dict, Iterable, List, SupportsFloat as Numeric
 from scipy.signal import find_peaks
-from datetime import datetime
+from datetime import datetime, timezone
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from l1b_helpers import apply_flatfield_correction
@@ -147,7 +147,7 @@ def determine_wl_to_track(
         da.plot(label="Signal")  # type: ignore
         plt.scatter(da.wavelength.values[peaks], da.values[peaks], color="r", label="Peaks")  # type: ignore
         plt.axvline(
-            best_peak, color="g", ls="--", label=f"Best Peak: {best_peak.values:.2f} nm"
+            best_peak, color="g", ls="--", label=f"Best Peak: {best_peak:.2f} nm"
         )
         plt.legend(loc="best")
     return best_peak, best_windowsize
@@ -266,7 +266,7 @@ def generate_line_profile(
     lpds["line_profile"].attrs["units"] = "nm"
     lpds["za"].attrs = da.za.attrs
     # norm_fitted_line_cf.attrs['source_file'] = str(fn)
-    lpds.attrs["FileCreationDate"] = datetime.now().strftime("%m/%d/%Y, %H:%M:%S EDT")
+    lpds.attrs["FileCreationDate"] = datetime.now(timezone.utc).isoformat(timespec="seconds").encode('utf-8')
 
     if PLOT:
         plt.figure()
@@ -383,12 +383,17 @@ def main(config: LineProfileConfig):
             invert_signal=invert_signal,
             wl_window_size_nm=windowsize,
             plot_za_idx=400,
-            PLOT=False,
+            PLOT=True,
         )
 
         lpds.attrs['source_file'] = str(fns[fidx].name)
-        lpds.attrs['window'] = win
+        lpds.attrs['window'] = str(win)
 
+        for var in (*lpds.data_vars.keys(), *lpds.coords.keys()):
+            if lpds[var].dtype.kind == 'U':
+                lpds[var] = lpds[var].astype('S')
+
+        # Now your original encoding dictionary will work perfectly
         encoding = {var: hdf5plugin.Zstd(clevel=3) for var in (*lpds.data_vars.keys(), *lpds.coords.keys())}
 
         #save line profile
