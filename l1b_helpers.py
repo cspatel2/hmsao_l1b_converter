@@ -282,24 +282,52 @@ def get_za_boundaries(da: xr.DataArray, level_idx: tuple[int, int] = (1,1))-> tu
 
     return top_val, bot_val
 
-def apply_flatfield_correction(da: xr.DataArray, flatda: xr.DataArray, win: str,levelidx: tuple[int, int]|None = None,in_place:bool = True,  PLOT : bool = False)-> xr.DataArray:
+FLAT_NORM_PERCENTILE = 99.0
 
+
+def flat_za_bounds(flatda: xr.DataArray, win: str, levelidx: tuple[int, int] | None = None) -> tuple[float, float]:
+    """za bounds (za_bot, za_top) of the illuminated slit, estimated from flat-field contours."""
+    if levelidx is not None:
+        za_top, za_bot = get_za_boundaries(flatda, level_idx=levelidx)
+    elif win in ['6563', '4861']:
+        za_top, za_bot = 20, -20
+    else:
+        za_top, za_bot = get_za_boundaries(flatda, level_idx=(1, 10))
+    return float(za_bot), float(za_top)
+
+
+def flat_norm_constant(flatda: xr.DataArray, q: float = FLAT_NORM_PERCENTILE) -> float:
+    """Robust normalisation constant for a flat field: a high percentile, not the max.
+
+    The SAME constant must be used for the sky data (L1B) and for the calibration-lamp data
+    (calibration step 4), otherwise the ratio max_sky/max_cal ends up in the brightness (it was
+    1.50 for 5577). A single-pixel max is set by the noisiest/hottest pixel; the 99th percentile
+    is stable. Reference flat: L1A calibration flat minus L1A dark, whole window.
+    """
+    return float(np.nanpercentile(np.asarray(flatda.values, dtype=float), q))
+
+
+def apply_flatfield_correction(da: xr.DataArray, flatda: xr.DataArray, win: str,levelidx: tuple[int, int]|None = None,in_place:bool = True,  PLOT : bool = False, norm: float | None = None, za_bounds: tuple[float, float] | None = None)-> xr.DataArray:
+    """Divide by the normalised flat, F / norm.
+
+    Args:
+        norm: flat normalisation constant. Pass the value from flat_norm_constant() computed once
+            from the reference flat, so sky and calibration use the same one. If None, falls back
+            to flat_norm_constant(flat within the za bounds) (old behaviour used the max).
+        za_bounds: (za_bot, za_top). Pass precomputed bounds to avoid re-running the contour
+            estimate for every file / variable.
+    """
     input_da = da.copy()
 
-    if levelidx is not None:
-        level_idx = levelidx
-        za_top, za_bot = get_za_boundaries(flatda, level_idx=level_idx)
+    if za_bounds is not None:
+        za_bot, za_top = za_bounds
     else:
-        if win in ['6563','4861']: # if user has specified contour levels to use for za boundary estimation, use those.
-            za_top, za_bot = 20,-20
-        else: # otherwise, automatically estimate za boundaries using contour levels.
-            level_idx = (1,10)
-            za_top, za_bot = get_za_boundaries(flatda, level_idx=level_idx)
-    
+        za_bot, za_top = flat_za_bounds(flatda, win, levelidx)
+
     zaslice = slice(za_bot, za_top)
 
-    # normalization factor for flat
-    med = flatda.sel(za=zaslice).max(skipna=True).values 
+    # normalization factor for flat (shared constant; see flat_norm_constant)
+    med = norm if norm is not None else flat_norm_constant(flatda.sel(za=zaslice))
 
     
     if not in_place: # keep same shape as input da.

@@ -20,7 +20,7 @@ xr.set_options(netcdf_engine_order=["h5netcdf", "netcdf4", "scipy"])
 
 LOCALPATH = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(LOCALPATH))
-from l1b_helpers import apply_flatfield_correction
+from l1b_helpers import apply_flatfield_correction, flat_norm_constant, flat_za_bounds, FLAT_NORM_PERCENTILE
 
 #%%
 @dataclass
@@ -122,7 +122,20 @@ def main(config: L1BConfig):
             dark_fns = np.sort(list(config.flatdir.glob(f'*dark*{win}*.nc')))[0] #type: ignore
             darkds = xr.open_dataset(dark_fns)
         # print(f"flatds: {flatds}, \n\n darkds: {darkds}")
-        
+
+        # Dark-subtract the flat ONCE per window (B6: this used to sit inside the date loop and
+        # was applied again for every date), but only if the sky data are dark corrected.
+        flatnorm, za_bounds = None, None
+        if flatds is not None and darkds is not None:
+            first = sorted(config.rootdir.glob(f'*/*{win}*.nc'))
+            if len(first) > 0 and ' not ' not in xr.open_dataset(first[0]).Note.lower():
+                flatds['countrate'] = flatds['countrate'] - darkds['countrate']
+        if flatds is not None:
+            # one normalisation constant for the whole window, shared with calibration step 4 (B2)
+            flatnorm = flat_norm_constant(flatds['countrate'])
+            za_bounds = flat_za_bounds(flatds['countrate'], win)
+            print(f"[{win}] flatnorm (p{FLAT_NORM_PERCENTILE:.0f} of L1A flat - dark) = {flatnorm:.6g}; za bounds = {za_bounds}")
+
         #get line profile
         lp_file = list(config.line_profile_dir.glob(f'*line_profile_{win}*.nc'))
         if len(lp_file) > 1:
@@ -145,12 +158,7 @@ def main(config: L1BConfig):
                 id = 'intensity'
             else:
                 raise ValueError("no known data variable found")
-            
-            #check if data is dark corrected and do that for flatfield
-            if flatds is not None and darkds is not None:
-                if ' not ' not in ds.Note.lower(): # check if ds is dark corrected.
-                    flatds['countrate'] = flatds['countrate'] - darkds['countrate']
-            
+
             for fn in tqdm(fns, desc=f"window {win} | date {date}:"):
                 # print(f"Processing file: {fn.name}...", end='', flush=True)
                 ds = xr.open_dataset(fn)
@@ -160,18 +168,26 @@ def main(config: L1BConfig):
                 #apply flat field correction
                 if flatds is not None:
                     da = ds['countrate']
-                    da = apply_flatfield_correction(da, flatds['countrate'], win=win, in_place=True, PLOT=False) # apply flat field correction to data, currently DOES NOT use countrate error for flat fields
+                    da = apply_flatfield_correction(da, flatds['countrate'], win=win, in_place=True, PLOT=False, norm=flatnorm, za_bounds=za_bounds) # flat-field error is not propagated (high-SNR flat; see thesis error report)
                     ds['countrate'] = da
                     da = ds['noise']
-                    da = apply_flatfield_correction(da, flatds['countrate'], win=win, in_place=True, PLOT=False) # apply flat field correction to data, currently DOES NOT use countrate error for flat fields
+                    da = apply_flatfield_correction(da, flatds['countrate'], win=win, in_place=True, PLOT=False, norm=flatnorm, za_bounds=za_bounds) # sigma scales with the same 1/(F/norm)
                     ds['noise'] = da
 
                 ss = secondary_straightening(ds, lprof) # now secondary straightens the noise
-                ss['countrate'] = ss['countrate'].clip(min=0)
-                ss['noise'] = ss['noise'].clip(min=0)
+                # NO clipping of countrate (B4): negative values are real noise excursions at low signal.
+                ss['noise'] = ss['noise'].clip(min=0)  # interpolation guard only; sigma >= 0
+                if flatnorm is not None:
+                    ss.attrs['flat_norm'] = flatnorm
                 all_vars = list(ds.coords) + list(ds.keys())
                 for var in all_vars:
                     ss[var].attrs = ds[var].attrs
+                ss['noise'].attrs['note'] = (
+                    "1-sigma per pixel after L1A resampling + flat field + secondary straightening. Per-pixel "
+                    "sigma is an upper bound (true/stored ~0.44, ~2.3x too large); neighbours correlated "
+                    "(rho~0.63 along wavelength, ~0.55 along za). Bin sums over >= 8 za x 20 wavelength "
+                    "pixels are accurate to ~3% (true/stored 0.97-1.02). See l1a_converter/resampling_noise_mc.py."
+                )
                 ss.attrs['DataProcessingLevel'] = 'L1b - Secondary Straightened'
                 ss.attrs['FileCreationDate'] = datetime.now().strftime("%m/%d/%Y, %H:%M:%S EDT")
                 encoding = {var: hdf5plugin.Zstd(clevel=3) for var in (*ds.data_vars.keys(), *ds.coords.keys())}

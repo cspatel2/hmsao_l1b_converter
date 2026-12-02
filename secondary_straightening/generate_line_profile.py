@@ -1,4 +1,4 @@
-#%%
+
 #this file creates the line profile of a chosen emission line from a given l1a file, to use as input to the secondary straightening process
 import argparse
 from dataclasses import dataclass
